@@ -8,9 +8,14 @@ albo samą kategorię Garmina ("kategoria": "ROW"), gdy dokładnego ćwiczenia w
 from __future__ import annotations
 
 import difflib
+import re
 
-# polskie nazwy (bez ogonków, małymi literami) -> nazwa w katalogu Garmina
-ALIASY_PL = {
+# Słownik aliasów: nazwa z planu (po polsku albo inna nazwa angielska) -> dokładna nazwa w katalogu Garmina.
+# Klucze są porównywane po normalizacji (_klucz: małe litery, bez polskich znaków, spacji, myślników, apostrofów).
+# Aliasy mają pierwszeństwo przed katalogiem (np. „Farmer's Walk” -> „Farmer's Carry”, specyfikacja 2026-12-11).
+# Nowy alias dopisuj tylko po sprawdzeniu w sprawdz_plan, że cel istnieje w katalogu (pilnuje tego test).
+ALIASY = {
+    # --- polskie nazwy
     "przysiad": "Barbell Back Squat",
     "przysiad ze sztanga": "Barbell Back Squat",
     "przysiad ze sztanga na plecach": "Barbell Back Squat",
@@ -41,7 +46,6 @@ ALIASY_PL = {
     "wioslowanie hantla": "Dumbbell Row",
     "wioslowanie hantlem": "Dumbbell Row",
     "wioslowanie na wyciagu": "Seated Cable Row",
-    "face pull": "Face Pull",
     "uginanie ramion ze sztanga": "Barbell Biceps Curl",
     "uginanie ramion z hantlami": "Dumbbell Biceps Curl",
     "prostowanie ramion nad glowa": "Overhead Dumbbell Triceps Extension",
@@ -52,31 +56,62 @@ ALIASY_PL = {
     "hip thrust": "Barbell Hip Thrust with Bench",
     "wykroki chodzone": "Walking Lunge",
     "wejscia na skrzynie": "Dumbbell Step-up",
-    "step up": "Step-up",
     "suwnica": "Leg Press",
     "wyciskanie na suwnicy": "Leg Press",
     "uginanie nog": "Leg Curl",
     "prostowanie nog": "Leg Extensions",
     "wspiecia na palce": "Standing Calf Raise",
     "wspiecia na palce jednonoz": "Single-leg Standing Calf Raise",
-    "plank": "Plank",
     "deska": "Plank",
     "deska boczna": "Side Plank",
-    "dead bug": "Dead Bug",
-    "russian twist": "Russian Twist",
     "unoszenie nog w zwisie": "Hanging Leg Raise",
-    "spacer farmera": "Farmer's Walk",
+    "spacer farmera": "Farmer's Carry",
     "skok na skrzynie": "Box Jump",
     "swing kettlebell": "Kettlebell Swing",
     "szrugsy": "Barbell Shrug",
-    "wyprosty grzbietu": "Hyperextension",
     "burpees": "Burpee",
     "wspinaczka": "Mountain Climber",
+    # --- specyfikacja 2026-12-11 (sprawdzone w sprawdz_plan, dają dokładną nazwę Garmina)
+    "incline dumbbell row": "Chest Supported Dumbbell Row",
+    "wioslowanie na lawce skosnej": "Chest Supported Dumbbell Row",
+    "one arm dumbbell row": "One-arm Bent-over Row",
+    "wioslowanie jednoracz": "One-arm Bent-over Row",
+    "lying dumbbell triceps extension": "Dumbbell Lying Triceps Extension",
+    "francuskie hantlami": "Dumbbell Lying Triceps Extension",
+    "wyciskanie francuskie hantlami": "Dumbbell Lying Triceps Extension",
+    "cable triceps pushdown": "Triceps Press-down",
+    "triceps pushdown": "Triceps Press-down",
+    "prostowanie na wyciagu": "Triceps Press-down",
+    "prostowanie ramion na wyciagu": "Triceps Press-down",
+    "rope triceps pushdown": "Rope Press-down",
+    "cable rope triceps pushdown": "Rope Press-down",
+    "rope pushdown": "Rope Press-down",
+    "prostowanie na wyciagu z lina": "Rope Press-down",
+    "pallof press": "Cable Core Press",
+    "band pull apart": "Banded Pull Apart",
+    "open book": "Thoracic Rotation",
+    "suitcase carry": "Farmer's Carry",
+    "farmers walk": "Farmer's Carry",
+    "side lying hip abduction": "Side-lying Leg Raise",
+    "odwodzenie lezac na boku": "Side-lying Leg Raise",
+    "single leg glute bridge": "Single-leg Hip Raise",
+    "most jednonoz": "Single-leg Hip Raise",
+    "kneeling hip flexor stretch": "Lunging Hip Flexor Stretch",
+    "zginacz biodra w polkleku": "Lunging Hip Flexor Stretch",
+    "odwodzenie na wyciagu w staniu": "Standing Cable Hip Abduction",
 }
+ALIASY_PL = ALIASY            # stara nazwa (zgodność)
 
 
 def _norm(t) -> str:
     return " ".join(str(t).strip().lower().translate(str.maketrans("ąćęłńóśźż", "acelnoszz")).replace("-", " ").split())
+
+
+def _klucz(t) -> str:
+    """Klucz dokładnego dopasowania: małe litery, bez polskich znaków, spacji, myślników, apostrofów i podkreśleń.
+    „Farmer's Carry”, „farmers carry” i „FARMERS_CARRY” dają ten sam klucz."""
+    t = str(t).strip().lower().translate(str.maketrans("ąćęłńóśźż", "acelnoszz"))
+    return re.sub(r"[\s\-'’`_.]", "", t)
 
 
 def _katalog():
@@ -84,47 +119,92 @@ def _katalog():
     return exercises
 
 
+_INDEKS: dict = {}
+
+
+def _indeks():
+    """(nazwa -> ćwiczenie, nazwa techniczna -> lista ćwiczeń, alias -> ćwiczenie) po kluczu _klucz."""
+    if not _INDEKS:
+        k = _katalog()
+        po_nazwie = {_klucz(e["name"]): e for e in k.EXERCISES}
+        po_technicznej: dict = {}
+        for e in k.EXERCISES:
+            if e["exercise"]:
+                po_technicznej.setdefault(_klucz(e["exercise"]), []).append(e)
+        aliasy = {}
+        for alias, cel in ALIASY.items():
+            e = po_nazwie.get(_klucz(cel))
+            if e:                                   # alias do nieistniejącej nazwy jest pomijany (pilnuje test)
+                aliasy[_klucz(alias)] = e
+        _INDEKS.update(nazwa=po_nazwie, techniczna=po_technicznej, alias=aliasy)
+    return _INDEKS
+
+
+def podpowiedzi(nazwa: str, n: int = 4) -> list[str]:
+    """Podobne nazwy z katalogu - tylko do pokazania w podglądzie, nigdy do automatycznego dopasowania."""
+    k = _katalog()
+    nn = _norm(nazwa)
+    slowa = [s for s in nn.split() if len(s) > 2]
+    wynik = []
+    if nn:
+        wynik += [e["name"] for e in k.EXERCISES if e["exercise"] and nn in _norm(e["name"])][:n]
+    wynik += difflib.get_close_matches(nazwa, [e["name"] for e in k.EXERCISES if e["exercise"]], n=n, cutoff=0.6)
+    if len(wynik) < n and slowa:                    # wszystkie dłuższe słowa nazwy występują w nazwie z katalogu
+        wynik += [e["name"] for e in k.EXERCISES
+                  if e["exercise"] and all(s in _norm(e["name"]).split() for s in slowa)][:n]
+    out = []
+    for x in wynik:
+        if x not in out:
+            out.append(x)
+    return out[:n]
+
+
+def _wynik(e: dict, uwaga=None, podp=None) -> dict:
+    return {"name": e["name"], "category": e["category"], "exercise": e["exercise"], "uwaga": uwaga,
+            "tylko_kategoria": not e["exercise"], "podpowiedzi": podp or []}
+
+
 def znajdz(nazwa: str, kategoria: str | None = None) -> dict:
-    """-> {"name", "category", "exercise", "uwaga"}; rzuca ValueError z komunikatem po polsku."""
+    """-> {"name", "category", "exercise", "uwaga", "tylko_kategoria", "podpowiedzi"};
+    rzuca ValueError z komunikatem po polsku.
+
+    Kolejność (bez dopasowania częściowego - specyfikacja 2026-12-11):
+    1. słownik aliasów (ALIASY), 2. dokładna nazwa z katalogu po normalizacji, 3. nazwa techniczna
+    (BARBELL_BACK_SQUAT), 4. sama kategoria z pola „kategoria” - z ostrzeżeniem i podpowiedziami.
+    Podobne nazwy są tylko podpowiedzią, nigdy nie są przypisywane automatycznie.
+    """
     k = _katalog()
     nazwa = str(nazwa or "").strip()
     if not nazwa:
         raise ValueError("ćwiczenie bez nazwy (pole „cwiczenie”)")
-    wolna = {e["name"].lower(): e for e in k.EXERCISES}
-    n = _norm(nazwa)
+    ind = _indeks()
+    kl = _klucz(nazwa)
+    wynik = ind["alias"].get(kl) or ind["nazwa"].get(kl)
+    if not wynik and re.fullmatch(r"[A-Z0-9_]+", nazwa):     # nazwa techniczna tylko w zapisie technicznym
+        techn = ind["techniczna"].get(kl, [])
+        if kategoria:
+            kat_t = str(kategoria).strip().upper().replace(" ", "_")
+            techn = [e for e in techn if e["category"] == kat_t] or techn
+        if len(techn) == 1:
+            wynik = techn[0]
+    if wynik and wynik["exercise"]:
+        return _wynik(wynik)
+    if wynik:                                       # w katalogu jest tylko kategoria (np. „Bench Press”)
+        return _wynik(wynik, uwaga=f"Ćwiczenie: {nazwa} (w Garmin tylko kategoria {wynik['category']})",
+                      podp=podpowiedzi(nazwa))
 
-    wynik = wolna.get(nazwa.lower())                                    # 1. dokładna nazwa z katalogu
-    if not wynik and n in ALIASY_PL:                                    # 2. polska nazwa
-        wynik = k.BY_NAME.get(ALIASY_PL[n])
-    if not wynik:                                                       # 3. nazwa angielska z inną pisownią (myślniki)
-        trafione = [e for e in k.EXERCISES if _norm(e["name"]) == n]
-        wynik = trafione[0] if len(trafione) == 1 else None
-    if not wynik:                                                       # 4. nazwa techniczna, np. BARBELL_BACK_SQUAT
-        techn = nazwa.upper().replace(" ", "_")
-        trafione = [e for e in k.EXERCISES if e["exercise"] == techn]
-        if len(trafione) == 1:
-            wynik = trafione[0]
-    kandydaci = []
-    if not wynik:                                                       # 5. fragment nazwy
-        kandydaci = [e for e in k.EXERCISES if n in _norm(e["name"])]
-        if len(kandydaci) == 1:
-            wynik, kandydaci = kandydaci[0], []
-    if wynik:
-        return {"name": wynik["name"], "category": wynik["category"], "exercise": wynik["exercise"], "uwaga": None}
-
+    podp = podpowiedzi(nazwa)
     if kategoria:
         kat = str(kategoria).strip().upper().replace(" ", "_")
         if kat not in k.CATEGORIES:
             raise ValueError(f"nieznana kategoria „{kategoria}” (przykłady: SQUAT, DEADLIFT, BENCH_PRESS, ROW, "
-                             f"PULL_UP, SHOULDER_PRESS, CURL, PLANK, CORE, LUNGE)")
+                             f"PULL_UP, SHOULDER_PRESS, CURL, PLANK, CORE, LUNGE, CARRY, HIP_STABILITY, STRETCH)")
         return {"name": f"{nazwa} (kategoria {kat})", "category": kat, "exercise": "",
-                "uwaga": f"Ćwiczenie: {nazwa} (w Garmin tylko kategoria {kat})"}
+                "uwaga": f"Ćwiczenie: {nazwa} (w Garmin tylko kategoria {kat})", "tylko_kategoria": True,
+                "podpowiedzi": podp}
 
-    podobne = [e["name"] for e in kandydaci[:6]]
-    if not podobne:
-        podobne = difflib.get_close_matches(nazwa, [e["name"] for e in k.EXERCISES], n=4, cutoff=0.6)
-    wskazowka = (f" Podobne: {', '.join(podobne)}." if podobne else "")
-    powod = "pasuje do wielu ćwiczeń" if kandydaci else "nie ma go w katalogu Garmin"
+    wskazowka = (f" Podobne w katalogu (sprawdź, czy to na pewno to samo): {', '.join(podp)}." if podp else "")
     raise ValueError(
-        f"ćwiczenie „{nazwa}” {powod}.{wskazowka} Wpisz nazwę po angielsku dokładnie jak w Garmin Connect "
-        f"(np. Barbell Back Squat) albo dodaj do ćwiczenia pole \"kategoria\", np. \"kategoria\": \"ROW\".")
+        f"ćwiczenia „{nazwa}” nie ma w katalogu Garmin ani w słowniku aliasów.{wskazowka} Wpisz nazwę dokładnie "
+        f"jak w Garmin Connect (np. Barbell Back Squat) albo dodaj do ćwiczenia pole \"kategoria\", "
+        f"np. \"kategoria\": \"ROW\" (zegarek pokaże wtedy samą kategorię).")

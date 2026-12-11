@@ -131,7 +131,85 @@ def _wszystkie_treningi(klient):
         start += 100
 
 
-def wyslij(klient, wyniki: list, nadpisz: bool, log) -> dict:
+# ----------------------------------------------------------------- odczyt kontrolny po wysyłce
+
+def _kroki_do_porownania(kroki, sciezka=""):
+    """Drzewo kroków -> płaska lista (etykieta, pola do porównania) w kolejności stepOrder."""
+    wynik = []
+    for i, s in enumerate(sorted(kroki or [], key=lambda x: x.get("stepOrder") or 0), 1):
+        et = f"{sciezka}{i}"
+        typ = (s.get("stepType") or {}).get("stepTypeKey")
+        if s.get("type") == "RepeatGroupDTO" or typ == "repeat":
+            wynik.append((et, {"typ": "repeat", "serie": _liczba(s.get("numberOfIterations")),
+                               "bez_ostatniej_przerwy": bool(s.get("skipLastRestStep"))}))
+            wynik += _kroki_do_porownania(s.get("workoutSteps"), et + ".")
+        else:
+            wynik.append((et, {
+                "typ": typ,
+                "kategoria": s.get("category") or None,
+                "cwiczenie": s.get("exerciseName") or None,
+                "warunek_konca": (s.get("endCondition") or {}).get("conditionTypeKey"),
+                "wartosc": _liczba(s.get("endConditionValue")),
+                "ciezar": _liczba(s.get("weightValue"), dodatnia=True),
+            }))
+    return wynik
+
+
+def _liczba(v, dodatnia=False):
+    if isinstance(v, (int, float)) and not isinstance(v, bool):
+        if dodatnia and v <= 0:            # brak ciężaru Garmin bywa zapisywany jako 0 albo -1
+            return None
+        return round(float(v), 3)
+    return None
+
+
+def _opis_kroku(d: dict) -> str:
+    if d["typ"] == "repeat":
+        return f"powtórz {d['serie']:g}x"
+    nazwa = "/".join(x for x in (d.get("kategoria"), d.get("cwiczenie")) if x) or d["typ"]
+    return f"{nazwa} ({d['typ']})"
+
+
+def porownaj_trening(plan_w: dict, connect_w: dict) -> list[str]:
+    """Różnice między wysłanym treningiem a tym, co Garmin Connect ma zapisane (krok po kroku)."""
+    def kroki(w):
+        out = []
+        for seg in (w or {}).get("workoutSegments") or []:
+            out += _kroki_do_porownania(seg.get("workoutSteps"))
+        return out
+    a, b = kroki(plan_w), kroki(connect_w)
+    roznice = []
+    if len(a) != len(b):
+        roznice.append(f"liczba kroków: plan {len(a)}, w Connect {len(b)}")
+    nazwy_pol = {"typ": "typ kroku", "serie": "serie", "bez_ostatniej_przerwy": "pomijanie ostatniej przerwy",
+                 "kategoria": "kategoria", "cwiczenie": "ćwiczenie", "warunek_konca": "warunek końca",
+                 "wartosc": "wartość (powtórzenia/czas)", "ciezar": "ciężar (weightValue)"}
+    for (et, p), (_, c) in zip(a, b):
+        for pole, opis in nazwy_pol.items():
+            if pole not in p:
+                continue
+            vp, vc = p.get(pole), c.get(pole)
+            if pole == "bez_ostatniej_przerwy" and not vp and not vc:
+                continue
+            if vp != vc:
+                roznice.append(f"krok {et} {_opis_kroku(p)}: {opis} - plan {vp}, w Connect {vc}")
+    return roznice
+
+
+def odczyt_kontrolny(klient, wid: str, w: dict) -> dict:
+    """Pobiera trening z Connect i porównuje z planem. Nie rzuca wyjątku - błąd odczytu trafia do wyniku."""
+    try:
+        zapisany = klient.get_workout_by_id(str(wid)) or {}
+    except Exception as e:  # noqa: BLE001
+        return {"trening": w["workoutName"], "workout_id": wid, "zgodny": None,
+                "blad": f"nie udało się odczytać treningu: {_opis_bledu(e)}"[:300]}
+    roznice = porownaj_trening(w, zapisany)
+    return {"trening": w["workoutName"], "workout_id": wid, "zgodny": not roznice,
+            "kroki": len(_kroki_do_porownania((w.get("workoutSegments") or [{}])[0].get("workoutSteps"))),
+            "roznice": roznice or None}
+
+
+def wyslij(klient, wyniki: list, nadpisz: bool, log, kontrola: list | None = None) -> dict:
     """Wysyła treningi i wstawia je do kalendarza. log(tekst) dostaje komunikaty postępu.
 
     Powtarzalne: trening o tej samej nazwie, który już jest w Connect, nie jest dublowany;
@@ -174,6 +252,15 @@ def wyslij(klient, wyniki: list, nadpisz: bool, log) -> dict:
                 nowy = True
                 wyslane += 1
                 log(f"{nazwa}: wysłano")
+            if kontrola is not None:                     # odczyt kontrolny: co naprawdę jest w Connect
+                k = odczyt_kontrolny(klient, wid, w)
+                k["wyslany_teraz"] = nowy
+                kontrola.append(k)
+                if k["zgodny"] is False:
+                    log(f"   kontrola: {len(k['roznice'])} różnic względem planu"
+                        + ("" if nowy else " (to starsza wersja - wyślij z nadpisz=true)"))
+                elif k["zgodny"]:
+                    log("   kontrola: zgodny z planem")
 
             if not d:
                 continue

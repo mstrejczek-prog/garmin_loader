@@ -251,8 +251,18 @@ def t_wyslij_plan(a: dict) -> dict:
     if not any(not x["wolne"] for x in wyniki):
         raise BladNarzedzia("W planie nie ma treningów do wysłania (same dni wolne)")
     dziennik: list[str] = []
-    st = _z_garminem(lambda k: garmin_io.wyslij(k, wyniki, bool(a.get("nadpisz")), dziennik.append))
-    return {"wynik": st, "dziennik": dziennik}
+    kontrola: list[dict] = []
+
+    def wyslij(k):
+        kontrola.clear()
+        return garmin_io.wyslij(k, wyniki, bool(a.get("nadpisz")), dziennik.append, kontrola)
+    st = _z_garminem(wyslij)
+    niezgodne = [x["trening"] for x in kontrola if x.get("zgodny") is False]
+    return {"wynik": st, "dziennik": dziennik, "odczyt_kontrolny": kontrola,
+            "odczyt_kontrolny_ok": not niezgodne and all(x.get("zgodny") for x in kontrola),
+            **({"uwaga": "Trening w Connect różni się od planu: " + ", ".join(niezgodne)
+                + ". Szczegóły w odczyt_kontrolny; dla treningów wysłanych wcześniej użyj nadpisz=true."}
+               if niezgodne else {})}
 
 
 def t_kalendarz(a: dict) -> list:
@@ -321,6 +331,16 @@ def t_plan_treningu(a: dict) -> Any:
 
 def t_plan_vs_wykonanie(a: dict) -> dict:
     return _z_garminem(lambda k: garmin_dane.plan_vs_wykonanie(k, a.get("activity_id")))
+
+
+def t_stare_treningi(a: dict) -> dict:
+    sport = a.get("sport", "strength_training")
+    return _z_garminem(lambda k: garmin_dane.stare_treningi(k, None if sport in ("", "wszystkie") else sport,
+                                                            a.get("starsze_niz_dni", 7)))
+
+
+def t_usun_treningi(a: dict) -> dict:
+    return _z_garminem(lambda k: garmin_dane.usun_treningi(k, a.get("workout_ids")))
 
 
 def t_surowe_dane(a: dict) -> Any:
@@ -520,6 +540,8 @@ NARZEDZIA: dict[str, dict] = {
         "opis": "Wysyła treningi do Garmin Connect i wstawia je do kalendarza (zegarek pobierze je przy "
                 "synchronizacji). Treningi o tej samej nazwie nie są dublowane; zmieniona data przestawia wpis. "
                 "nadpisz=true kasuje i wgrywa ponownie treningi o tych samych nazwach (gdy zmieniły się kroki). "
+                "Po wysyłce pobiera każdy trening z Connect i porównuje krok po kroku z planem (ćwiczenie, serie, "
+                "powtórzenia/czas, ciężar, warunek końca) - wynik w odczyt_kontrolny. "
                 "Wywołuj dopiero po akceptacji podglądu przez użytkownika.",
         "schema": {"type": "object", "properties": {
             "plan": _PLAN,
@@ -623,7 +645,8 @@ NARZEDZIA: dict[str, dict] = {
     "serie": {
         "fn": t_serie, "ro": True,
         "opis": "Serie treningu siłowego w kolejności wykonania (ćwiczenie, powtórzenia, ciężar w kg, czas, "
-                "krok planu) + podsumowanie per ćwiczenie (serie, powtórzenia, ciężar max/średni, tonaż).",
+                "krok planu) + podsumowanie per ćwiczenie (serie, powtórzenia, ciężar max/średni, tonaż). Serie krótsze "
+                "niż 5 s są oznaczone podejrzana=true (podwójne kliknięcie) i nie liczą się do podsumowania i tonażu.",
         "schema": {"type": "object", "properties": {
             "activity_id": {"type": ["string", "integer"], "description": "id z narzędzia aktywnosci"}},
             "required": ["activity_id"]},
@@ -641,9 +664,30 @@ NARZEDZIA: dict[str, dict] = {
         "fn": t_plan_vs_wykonanie, "ro": True,
         "opis": "Zestawia wykonaną aktywność z treningiem, z którego była zrobiona (associatedWorkoutId): "
                 "siła - serie/powtórzenia/ciężar per krok planu; bieg/rower/pływanie - kroki planu vs okrążenia "
-                "(czas, dystans, HR, moc, tempo względem celu). Każdy wiersz ma flagę odchylenia.",
+                "(czas, dystans, HR, moc, tempo względem celu). Każdy wiersz ma flagę odchylenia. Serie krótsze niż "
+                "5 s (podwójne kliknięcie) są w serie_podejrzane i nie liczą się do porównania; uwaga_trening "
+                "mówi, gdy trening nie był w kalendarzu na ten dzień (np. zrobiony ze starego treningu z biblioteki).",
         "schema": {"type": "object", "properties": {
             "activity_id": {"type": ["string", "integer"]}}, "required": ["activity_id"]},
+    },
+    "stare_treningi": {
+        "fn": t_stare_treningi, "ro": True,
+        "opis": "Stare treningi w bibliotece Garmin Connect (domyślnie siłowe): nie stoją w kalendarzu od dziś "
+                "naprzód i nie były zmieniane od starsze_niz_dni dni (domyślnie 7). Łatwo przez pomyłkę zrobić "
+                "z nich trening ze starymi ciężarami. Niczego nie usuwa - pokaż listę i zapytaj o usun_treningi.",
+        "schema": {"type": "object", "properties": {
+            "sport": {"type": "string", "description": "sportTypeKey, np. strength_training (domyślnie), running; "
+                                                       "\"wszystkie\" - każdy sport"},
+            "starsze_niz_dni": {"type": "integer", "minimum": 0}}},
+    },
+    "usun_treningi": {
+        "fn": t_usun_treningi, "ro": False, "destrukcyjne": True,
+        "opis": "Usuwa treningi z biblioteki Garmin Connect (workout_ids z stare_treningi). Tylko po wyraźnym "
+                "potwierdzeniu użytkownika. Treningów zaplanowanych w kalendarzu od dziś nie usuwa; wykonane "
+                "aktywności zostają.",
+        "schema": {"type": "object", "properties": {
+            "workout_ids": {"type": "array", "items": {"type": ["string", "integer"]}, "maxItems": 50}},
+            "required": ["workout_ids"]},
     },
     "pobierz_fit": {
         "fn": t_pobierz_fit, "ro": False, "destrukcyjne": False,

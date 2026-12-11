@@ -794,6 +794,13 @@ def _uzupelnij_nazwy_z_planu(klient, aid: str, lista: list[dict]) -> str | None:
     return str(wid)
 
 
+PODEJRZANA_SERIA_S = 5        # seria krótsza = najpewniej podwójne kliknięcie (specyfikacja 2026-12-11)
+
+
+def _podejrzana(czas_s) -> bool:
+    return isinstance(czas_s, (int, float)) and czas_s < PODEJRZANA_SERIA_S
+
+
 def serie(klient, activity_id, z_planu: bool = True) -> dict:
     """Serie siłowe aktywności (ćwiczenie, powtórzenia, ciężar, czas) + podsumowanie per ćwiczenie i tonaż.
     Niepełne nazwy ćwiczeń są uzupełniane z kroku planu (nazwa_z_planu=true), gdy trening był z kalendarza."""
@@ -816,6 +823,10 @@ def serie(klient, activity_id, z_planu: bool = True) -> dict:
             "krok_planu": s.get("wktStepIndex"),
             "_kat": ex.get("category"), "_naz": ex.get("name"),
         })
+        if aktywna and _podejrzana(lista[-1]["czas_s"]):
+            lista[-1]["podejrzana"] = True
+            lista[-1]["uwaga"] = (f"seria krótsza niż {PODEJRZANA_SERIA_S} s - najpewniej podwójne kliknięcie; "
+                                  "nie liczona do podsumowania i tonażu")
     workout_id = None
     if z_planu and any(x["typ"] == "aktywna" and _niepelna_nazwa(x["_kat"], x["_naz"]) for x in lista):
         try:
@@ -825,7 +836,7 @@ def serie(klient, activity_id, z_planu: bool = True) -> dict:
     per = {}
     for x in lista:
         x.pop("_kat"), x.pop("_naz")
-        if x["typ"] != "aktywna":
+        if x["typ"] != "aktywna" or x.get("podejrzana"):
             continue
         p = per.setdefault(x["cwiczenie"] or "nieznane", {"serie": 0, "powtorzenia": 0, "ciezary": [], "tonaz_kg": 0.0})
         p["serie"] += 1
@@ -839,13 +850,16 @@ def serie(klient, activity_id, z_planu: bool = True) -> dict:
         cwiczenia.append({"cwiczenie": nazwa, **p, "tonaz_kg": round(p["tonaz_kg"], 1),
                           "ciezar_max_kg": max(c) if c else None,
                           "ciezar_sr_kg": round(sum(c) / len(c), 1) if c else None})
-    aktywne = [x for x in lista if x["typ"] == "aktywna"]
+    aktywne = [x for x in lista if x["typ"] == "aktywna" and not x.get("podejrzana")]
+    podejrzane = [x["nr"] for x in lista if x.get("podejrzana")]
     return {
         "activity_id": int(aid),
         "nazwy_uzupelnione_z_planu": workout_id is not None and any(x.get("nazwa_z_planu") for x in lista),
         "podsumowanie": {"serie_aktywne": len(aktywne),
                          "powtorzenia": sum(x["powtorzenia"] or 0 for x in aktywne),
-                         "tonaz_kg": round(sum(c["tonaz_kg"] for c in cwiczenia), 1)},
+                         "tonaz_kg": round(sum(c["tonaz_kg"] for c in cwiczenia), 1),
+                         "serie_podejrzane": len(podejrzane),
+                         **({"serie_podejrzane_nr": podejrzane} if podejrzane else {})},
         "cwiczenia": cwiczenia,
         "serie": lista,
     }
@@ -969,6 +983,40 @@ def _w_celu(cel: str | None, hr, moc) -> bool | None:
     return float(m.group(2)) * 0.97 <= wart <= float(m.group(3)) * 1.03
 
 
+def _data_utworzenia(w: dict) -> str | None:
+    return str(w.get("updatedDate") or w.get("createdDate") or "")[:10] or None
+
+
+def _trening_zrodlowy(klient, w: dict, wid, dzien: str) -> dict:
+    """Czy aktywność była zrobiona z treningu zaplanowanego w kalendarzu na ten dzień, czy np. ze starego
+    treningu z biblioteki (07.12 zrobiony z „24.11 Siłownia A”, bo nowego nie było w kalendarzu)."""
+    wynik = _bez_none({"workout_id": int(wid), "nazwa": w.get("workoutName"),
+                       "utworzony": str(w.get("createdDate") or "")[:10] or None,
+                       "zmieniony": str(w.get("updatedDate") or "")[:10] or None})
+    if not dzien:
+        return wynik
+    d = datetime.date.fromisoformat(dzien)
+    tego_dnia = [it for it in _elementy(klient.get_scheduled_workouts(d.year, d.month))
+                 if str(it.get("date") or "")[:10] == dzien and it.get("itemType") in (None, "workout")]
+    w_kalendarzu = any(str(it.get("workoutId")) == str(wid) for it in tego_dnia)
+    wynik["w_kalendarzu_tego_dnia"] = w_kalendarzu
+    inne = [it.get("title") or it.get("workoutName") or it.get("name") for it in tego_dnia
+            if str(it.get("workoutId")) != str(wid)]
+    if inne:
+        wynik["w_kalendarzu_tego_dnia_byly"] = inne
+    if not w_kalendarzu:
+        zm = _data_utworzenia(w)
+        stary = zm and zm < (d - datetime.timedelta(days=3)).isoformat()
+        tekst = (f"Wykonano z treningu „{w.get('workoutName')}”" + (f" z {zm}" if zm else "")
+                 + f", którego nie było w kalendarzu na {dzien}")
+        if inne:
+            tekst += f" (w kalendarzu był: {', '.join(str(x) for x in inne)})"
+        if stary:
+            tekst += ". To starszy trening z biblioteki - ciężary i powtórzenia mogą być nieaktualne"
+        wynik["uwaga"] = tekst + "."
+    return wynik
+
+
 def plan_vs_wykonanie(klient, activity_id) -> dict:
     aid = _id(activity_id, "activity_id")
     a = klient.get_activity(aid) or {}
@@ -983,14 +1031,23 @@ def plan_vs_wykonanie(klient, activity_id) -> dict:
                              "więc nie ma z czym jej porównać. Użyj narzędzi trening/serie."}
     w = _workout(klient, wid)
     plan = plan_treningu(klient, wid, w)
+    try:
+        zrodlo = _trening_zrodlowy(klient, w, wid, str(s.get("startTimeLocal") or "")[:10])
+    except Exception:  # noqa: BLE001 - kalendarz to dodatek, nie przekreśla porównania
+        zrodlo = None
     plaskie = []
     for seg in w.get("workoutSegments") or []:
         plaskie += _kroki(seg.get("workoutSteps"), plan["sport"] or "")[1]
     wynik = {**naglowek, "workout_id": int(wid), "plan_nazwa": plan["nazwa"]}
+    if zrodlo:
+        wynik["trening_zrodlowy"] = zrodlo
+        if zrodlo.get("uwaga"):
+            wynik["uwaga_trening"] = zrodlo.pop("uwaga")
 
     if "strength" in sport or (plan["sport"] or "").startswith("strength"):
         sr = serie(klient, aid, z_planu=False)
-        aktywne = [x for x in sr["serie"] if x["typ"] == "aktywna"]
+        aktywne = [x for x in sr["serie"] if x["typ"] == "aktywna" and not x.get("podejrzana")]
+        podejrzane = [x for x in sr["serie"] if x.get("podejrzana")]
         po_order = {k["nr_kroku"]: k for k in plaskie}
         kolejnosc_fit = []
         for seg in w.get("workoutSegments") or []:
@@ -1040,9 +1097,14 @@ def plan_vs_wykonanie(klient, activity_id) -> dict:
             if k["ciezar_kg"] and cie and _odchylenie(k["ciezar_kg"], sum(cie) / len(cie), 0.05):
                 odch.append("ciężar")
             wiersz["odchylenie"] = odch or None
+            if k["czas_s"] and k["ciezar_kg"] and sx and not cie:
+                wiersz["uwaga"] = ("seria na czas: zegarek nie zapisuje ciężaru, brak ciężaru nie jest odchyleniem "
+                                   "(zaplanowany ciężar jest w opisie kroku)")
             tabela.append(wiersz)
         wynik.update(rodzaj="silowy", dopasowanie_krokow=nazwa_mapy, kroki=tabela,
-                     serie_bez_kroku_planu=bez_kroku or None, podsumowanie=sr["podsumowanie"])
+                     serie_bez_kroku_planu=bez_kroku or None, podsumowanie=sr["podsumowanie"],
+                     serie_podejrzane=[{k: x.get(k) for k in ("nr", "cwiczenie", "powtorzenia", "ciezar_kg", "czas_s")}
+                                       for x in podejrzane] or None)
         return wynik
 
     # wytrzymałość: kolejne kroki planu (rozwinięte powtórzenia) vs kolejne okrążenia
@@ -1085,6 +1147,84 @@ def plan_vs_wykonanie(klient, activity_id) -> dict:
                  "np. ręczne naciśnięcie LAP albo pominięty krok; dopasowanie po kolejności może być przesunięte.")
     wynik.update(rodzaj="wytrzymalosc", kroki=tabela, uwaga=uwaga)
     return wynik
+
+
+# ----------------------------------------------------------------- sprzątanie biblioteki treningów
+
+def _zaplanowane_od_dzis(klient, dni: int = 92) -> dict:
+    """workoutId -> daty wpisów w kalendarzu od dziś na `dni` dni naprzód."""
+    dzis = datetime.date.today()
+    koniec = dzis + datetime.timedelta(days=dni)
+    wynik: dict = {}
+    d = dzis.replace(day=1)
+    while d <= koniec:
+        for it in _elementy(klient.get_scheduled_workouts(d.year, d.month)):
+            dzien = str(it.get("date") or "")[:10]
+            if it.get("workoutId") and dzis.isoformat() <= dzien <= koniec.isoformat():
+                wynik.setdefault(str(it["workoutId"]), set()).add(dzien)
+        d = (d + datetime.timedelta(days=32)).replace(day=1)
+    return wynik
+
+
+def _biblioteka(klient) -> list[dict]:
+    wynik, start = [], 0
+    while True:
+        strona = klient.get_workouts(start, 100) or []
+        wynik.extend(strona)
+        if len(strona) < 100 or start > 2000:
+            return wynik
+        start += 100
+
+
+def stare_treningi(klient, sport: str | None = "strength_training", starsze_niz_dni: int = 7) -> dict:
+    """Treningi z biblioteki Garmin Connect, które nie stoją w kalendarzu od dziś naprzód i nie były zmieniane
+    od `starsze_niz_dni` dni - kandydaci do usunięcia (np. „24.11 Siłownia A”, z którego przypadkiem
+    zrobiono trening 07.12). Niczego nie usuwa."""
+    try:
+        n = int(starsze_niz_dni)
+    except (TypeError, ValueError):
+        raise BladDanych("starsze_niz_dni musi być liczbą")
+    granica = (datetime.date.today() - datetime.timedelta(days=max(n, 0))).isoformat()
+    zaplanowane = _zaplanowane_od_dzis(klient)
+    kandydaci, w_kalendarzu = [], 0
+    for x in _biblioteka(klient):
+        klucz = g(x, "sportType.sportTypeKey") or ""
+        if sport and sport not in klucz:
+            continue
+        wid = str(x.get("workoutId"))
+        if wid in zaplanowane:
+            w_kalendarzu += 1
+            continue
+        zm = str(x.get("updatedDate") or x.get("createdDate") or "")[:10]
+        if zm and zm >= granica:
+            continue
+        kandydaci.append(_bez_none({"workout_id": x.get("workoutId"), "nazwa": x.get("workoutName"),
+                                    "sport": klucz or None, "zmieniony": zm or None}))
+    kandydaci.sort(key=lambda x: x.get("zmieniony") or "")
+    return {"kandydaci": kandydaci, "liczba": len(kandydaci), "pominiete_bo_w_kalendarzu": w_kalendarzu,
+            "uwaga": "Pokaż listę użytkownikowi; usuń dopiero po jego potwierdzeniu narzędziem usun_treningi."}
+
+
+def usun_treningi(klient, workout_ids) -> dict:
+    """Usuwa treningi z biblioteki (po potwierdzeniu użytkownika). Odmawia usunięcia treningów, które stoją
+    w kalendarzu od dziś naprzód. Wykonane aktywności zostają nietknięte."""
+    if not isinstance(workout_ids, list) or not workout_ids:
+        raise BladDanych("Podaj workout_ids - listę id z narzędzia stare_treningi")
+    if len(workout_ids) > 50:
+        raise BladDanych("Najwyżej 50 treningów naraz")
+    ids = [_id(x, "workout_id") for x in workout_ids]
+    zaplanowane = _zaplanowane_od_dzis(klient)
+    usuniete, pominiete, bledy = [], [], []
+    for wid in ids:
+        if wid in zaplanowane:
+            pominiete.append({"workout_id": int(wid), "powod": "w kalendarzu na " + ", ".join(sorted(zaplanowane[wid]))})
+            continue
+        try:
+            klient.delete_workout(wid)
+            usuniete.append(int(wid))
+        except Exception as e:  # noqa: BLE001
+            bledy.append({"workout_id": int(wid), "blad": str(e)[:200]})
+    return {"usuniete": usuniete, "pominiete": pominiete or None, "bledy": bledy or None}
 
 
 # ----------------------------------------------------------------- sprzęt, rekordy, prognozy (P3)

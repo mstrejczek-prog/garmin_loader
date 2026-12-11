@@ -377,30 +377,75 @@ def ciezar_kg(wartosc):
     return v
 
 
+PRZYGOTOWANIE_PRZYCISK_S = 15     # umowny czas kroku przygotowania kończonego przyciskiem (do szacunku)
+PRZERWA_PRZYCISK_S = 60           # umowny czas przerwy kończonej przyciskiem
+
+
+def _lista_wartosci(wartosc, serie_jawne, pole, nazwa_cw):
+    """Wartość albo lista wartości na kolejne serie -> lista (długość = liczba serii) albo None."""
+    if wartosc in (None, ""):
+        return None
+    if isinstance(wartosc, list):
+        if not wartosc:
+            raise BladPlanu(f"ćwiczenie „{nazwa_cw}”: pusta lista w „{pole}”")
+        if serie_jawne is not None and len(wartosc) != serie_jawne:
+            raise BladPlanu(f"ćwiczenie „{nazwa_cw}”: lista „{pole}” ma {len(wartosc)} wartości, a serii jest "
+                            f"{serie_jawne}")
+        return list(wartosc)
+    return [wartosc] * (serie_jawne or 1)
+
+
+def _koniec_kroku_przycisk_lub_czas(wartosc, pole, nazwa_cw):
+    """'przycisk' -> (END_LAP, None); '1:30' -> (END_TIME, 90); 'brak'/0 -> None."""
+    if wartosc in (None, "", False, 0):
+        return None
+    t = _norm(wartosc)
+    if t in ("brak", "nie", "0", "0:00"):
+        return None
+    if t in ("przycisk", "lap", "przycisk okrazenia", "button"):
+        return END_LAP, None
+    try:
+        v = sek(wartosc)
+    except BladPlanu:
+        raise BladPlanu(f"ćwiczenie „{nazwa_cw}”: „{pole}” to czas (np. 1:30), „przycisk” albo „brak”, "
+                        f"a nie „{wartosc}”")
+    if not 1 <= v <= 3600:
+        raise BladPlanu(f"ćwiczenie „{nazwa_cw}”: „{pole}” poza zakresem (do godziny)")
+    return END_TIME, v
+
+
+def _opis_konca(k) -> str:
+    end, v = k
+    return "przycisk" if end is END_LAP else _dl_czas(v)
+
+
 def _zbuduj_silowy(t: dict, nazwa: str, strefy: dict):
-    """Trening siłowy: ćwiczenia z katalogu Garmina, serie, powtórzenia, ciężar, przerwy, serie łączone."""
+    """Trening siłowy: ćwiczenia z katalogu Garmina, serie, powtórzenia, ciężar, przerwy, serie łączone.
+
+    Ćwiczenie na czas dostaje domyślnie przed każdą serią krok przygotowania kończony przyciskiem okrążenia
+    (pole „przygotowanie”), żeby odliczanie nie startowało od razu po przerwie. Powtórzenia/ciężar/czas mogą
+    być listami (wartość na każdą serię) - wtedy serie są rozwijane na pojedyncze kroki.
+    """
     import cwiczenia
 
-    licznik = [0]          # numer kroku w treningu (stepOrder), rosnący w głąb grup
     wiersze, szac = [], [0.0]
-    elementy = []
+    sygnatury: dict = {}          # kategoria -> {(ciężar, warunek, wartość): nazwa} dla kroków bez nazwy ćwiczenia
 
-    def nast():
-        licznik[0] += 1
-        if licznik[0] > MAX_WEZLOW_SILOWY:
-            raise BladPlanu(f"trening ma za dużo kroków (limit {MAX_WEZLOW_SILOWY})")
-        return licznik[0]
+    def przerwa_krok(koniec, opis=None):
+        end, v = koniec
+        st = _krok(None, "rest", end, v, TGT_NONE, None, None)
+        if opis:
+            st["description"] = opis
+        return st
 
-    def przerwa_krok(nr, sekundy):
-        return _krok(nr, "rest", END_TIME, sekundy, TGT_NONE, None, None)
-
-    def grupa(nr, n, dzieci):
-        return {"type": "RepeatGroupDTO", "stepOrder": nr, "stepType": STEP["repeat"], "numberOfIterations": n,
+    def grupa(n, dzieci):
+        return {"type": "RepeatGroupDTO", "stepOrder": None, "stepType": STEP["repeat"], "numberOfIterations": n,
                 "workoutSteps": dzieci, "endCondition": END_ITER, "endConditionValue": float(n),
                 "smartRepeat": False}
 
     def wiersz(et, dl, cel):
-        wiersze.append((len(wiersze) + 1, et, dl, cel))
+        wiersze.append([len(wiersze) + 1, et, dl, cel])
+        return len(wiersze) - 1
 
     def cwiczenie(k, glebokosc):
         nr_cw_ref = k.get("cwiczenie")
@@ -408,60 +453,119 @@ def _zbuduj_silowy(t: dict, nazwa: str, strefy: dict):
             c = cwiczenia.znajdz(nr_cw_ref, k.get("kategoria"))
         except ValueError as e:
             raise BladPlanu(str(e))
-        serie = k.get("serie", 1)
-        try:
-            serie = int(serie)
-        except (TypeError, ValueError):
-            raise BladPlanu(f"ćwiczenie „{nr_cw_ref}”: „serie” musi być liczbą")
-        if not 1 <= serie <= 50:
-            raise BladPlanu(f"ćwiczenie „{nr_cw_ref}”: liczba serii 1-50")
+        serie_jawne = None
+        if k.get("serie") not in (None, ""):
+            try:
+                serie_jawne = int(k["serie"])
+            except (TypeError, ValueError):
+                raise BladPlanu(f"ćwiczenie „{nr_cw_ref}”: „serie” musi być liczbą")
+            if not 1 <= serie_jawne <= 50:
+                raise BladPlanu(f"ćwiczenie „{nr_cw_ref}”: liczba serii 1-50")
         ma_p, ma_c = k.get("powtorzenia") not in (None, ""), k.get("czas") not in (None, "")
         if ma_p == ma_c:
             raise BladPlanu(f"ćwiczenie „{nr_cw_ref}”: podaj dokładnie jedno z dwóch - „powtorzenia” albo „czas”")
-        kg = ciezar_kg(k.get("ciezar"))
-        if ma_p:
-            try:
-                reps = int(k["powtorzenia"])
-            except (TypeError, ValueError):
-                raise BladPlanu(f"ćwiczenie „{nr_cw_ref}”: „powtorzenia” musi być liczbą (np. 8)")
-            if not 1 <= reps <= 1000:
-                raise BladPlanu(f"ćwiczenie „{nr_cw_ref}”: powtórzenia 1-1000")
-            end, val, dl_jedna, czas_serii = END_REPS, reps, str(reps), reps * 3.5
-        else:
-            val = sek(k["czas"])
-            if not 1 <= val <= 3600:
-                raise BladPlanu(f"ćwiczenie „{nr_cw_ref}”: czas serii poza zakresem")
-            end, dl_jedna, czas_serii = END_TIME, _dl_czas(val), float(val)
-        odp = sek(k["przerwa"]) if k.get("przerwa") not in (None, "", False) else 0
-        if odp > 3600:
-            raise BladPlanu(f"ćwiczenie „{nr_cw_ref}”: przerwa dłuższa niż godzina")
-        opis = []
-        if kg:
-            opis.append(f"{kg:g} kg")
-        if odp:
-            opis.append(f"przerwa {_dl_czas(odp)}")
-        if c["uwaga"]:
-            opis.append(c["uwaga"])
-        wiersz(c["name"], f"{serie} x {dl_jedna}", ", ".join(opis))
-        szac[0] += serie * (czas_serii + odp)
+        # liczba serii: jawna albo z długości list
+        dlugosci = {len(v) for v in (k.get("powtorzenia"), k.get("czas"), k.get("ciezar")) if isinstance(v, list)}
+        if serie_jawne is None and len(dlugosci) > 1:
+            raise BladPlanu(f"ćwiczenie „{nr_cw_ref}”: listy w „powtorzenia”/„czas”/„ciezar” mają różne długości")
+        serie = serie_jawne or (dlugosci.pop() if dlugosci else 1)
+        if not 1 <= serie <= 50:
+            raise BladPlanu(f"ćwiczenie „{nr_cw_ref}”: liczba serii 1-50")
 
-        def krok_cw(nr):
-            st = _krok(nr, "interval", end, val, TGT_NONE, None, None)
+        kg_l = _lista_wartosci(k.get("ciezar"), serie, "ciezar", nr_cw_ref) or [None] * serie
+        kg_l = [ciezar_kg(x) for x in kg_l]
+        if ma_p:
+            vals = []
+            for x in _lista_wartosci(k["powtorzenia"], serie, "powtorzenia", nr_cw_ref):
+                try:
+                    r = int(x)
+                except (TypeError, ValueError):
+                    raise BladPlanu(f"ćwiczenie „{nr_cw_ref}”: „powtorzenia” musi być liczbą (np. 8) albo listą "
+                                    f"liczb (np. [10, 10, 12])")
+                if not 1 <= r <= 1000:
+                    raise BladPlanu(f"ćwiczenie „{nr_cw_ref}”: powtórzenia 1-1000")
+                vals.append(r)
+            end, dl_l, czas_l = END_REPS, [str(v) for v in vals], [v * 3.5 for v in vals]
+        else:
+            vals = []
+            for x in _lista_wartosci(k["czas"], serie, "czas", nr_cw_ref):
+                v = sek(x)
+                if not 1 <= v <= 3600:
+                    raise BladPlanu(f"ćwiczenie „{nr_cw_ref}”: czas serii poza zakresem")
+                vals.append(v)
+            end, dl_l, czas_l = END_TIME, [_dl_czas(v) for v in vals], [float(v) for v in vals]
+
+        przerwa = _koniec_kroku_przycisk_lub_czas(k.get("przerwa"), "przerwa", nr_cw_ref)
+        domysl_prz = "przycisk" if end is END_TIME else "brak"
+        przyg = _koniec_kroku_przycisk_lub_czas(k.get("przygotowanie", domysl_prz), "przygotowanie", nr_cw_ref)
+
+        # zegarek rozpoznaje ćwiczenie po parze (kategoria, nazwa): kroki z samą kategorią i różnymi
+        # wartościami wyglądają dla niego jak jedno ćwiczenie i dostają podpowiedź ciężaru z poprzedniego
+        if not c["exercise"]:
+            znane = sygnatury.setdefault(c["category"], {})
+            for kg_i, v_i in zip(kg_l, vals):
+                znane.setdefault((kg_i, end["conditionTypeKey"], v_i), nr_cw_ref)
+            if len(znane) > 1:
+                nazwy = sorted(set(znane.values()), key=str)
+                kto = (f"ćwiczenia {', '.join('„' + str(x) + '”' for x in nazwy)} mają"
+                       if len(nazwy) > 1 else f"ćwiczenie „{nazwy[0]}” ma")
+                raise BladPlanu(
+                    f"{kto} w Garmin tę samą kategorię {c['category']} bez nazwy ćwiczenia, a różny ciężar albo "
+                    f"liczbę powtórzeń/czas. Zegarek traktuje je jak jedno ćwiczenie i podpowiada ciężar z poprzedniej "
+                    f"serii zamiast zaplanowanego. Użyj nazwy z katalogu Garmina (albo aliasu), przenieś jedno do innej "
+                    f"kategorii albo ujednolić wartości.")
+
+        jednolite = len(set(kg_l)) == 1 and len(set(vals)) == 1
+        dl = f"{serie} x {dl_l[0]}" if jednolite else f"{serie} x {'/'.join(dl_l)}"
+        opis = []
+        if any(kg_l):
+            opis.append(f"{kg_l[0]:g} kg" if len(set(kg_l)) == 1 else
+                        "/".join("-" if x is None else f"{x:g}" for x in kg_l) + " kg")
+        if przerwa:
+            opis.append(f"przerwa {_opis_konca(przerwa)}")
+        if c["uwaga"]:
+            opis.append("UWAGA: " + c["uwaga"] + (f"; podobne w katalogu: {', '.join(c['podpowiedzi'])}"
+                                                   if c.get("podpowiedzi") else ""))
+        if not jednolite:
+            opis.append("serie rozpisane osobno")
+        idx = wiersz(c["name"], dl, ", ".join(opis))
+        if przyg:
+            wiersz("  ↳ przygotowanie", _opis_konca(przyg),
+                   "przed każdą serią" + (" (krok kończony przyciskiem okrążenia)" if przyg[0] is END_LAP else ""))
+        szac[0] += sum(czas_l) + serie * (
+            (PRZERWA_PRZYCISK_S if przerwa and przerwa[0] is END_LAP else (przerwa[1] if przerwa else 0))
+            + (PRZYGOTOWANIE_PRZYCISK_S if przyg and przyg[0] is END_LAP else (przyg[1] if przyg else 0)))
+
+        def krok_cw(kg, v):
+            st = _krok(None, "interval", end, v, TGT_NONE, None, None)
             st["category"] = c["category"]
             st["exerciseName"] = c["exercise"]
             if kg:
                 st["weightValue"] = kg * 1000.0
                 st["weightUnit"] = dict(WAGA_KG)
+                if end is END_TIME:            # zegarek może nie zapisać ciężaru serii na czas - ciężar w opisie
+                    st["description"] = f"{kg:g} kg"
             return st
 
-        if serie > 1:
-            g = nast()
-            dzieci = [krok_cw(nast())]
-            if odp:
-                dzieci.append(przerwa_krok(nast(), odp))
-            return grupa(g, serie, dzieci)
-        # jedna seria: samo ćwiczenie i ewentualna przerwa (bez grupy powtórzeń)
-        return [krok_cw(nast())] + ([przerwa_krok(nast(), odp)] if odp else [])
+        def seria(kg, v):
+            kroki = []
+            if przyg:
+                p = przerwa_krok(przyg, f"Przygotuj: {c['name']}" + (f" {kg:g} kg" if kg else ""))
+                p["_przygotowanie"] = True
+                kroki.append(p)
+            kroki.append(krok_cw(kg, v))
+            if przerwa:
+                r = przerwa_krok(przerwa)
+                r["_przerwa_cw"] = idx
+                kroki.append(r)
+            return kroki
+
+        if jednolite and serie > 1:
+            return [grupa(serie, seria(kg_l[0], vals[0]))]
+        wynik = []
+        for kg, v in zip(kg_l, vals):
+            wynik += seria(kg, v)
+        return wynik
 
     def lista(surowe, glebokosc):
         wynik = []
@@ -477,15 +581,13 @@ def _zbuduj_silowy(t: dict, nazwa: str, strefy: dict):
                     raise BladPlanu("„powtorz” musi być liczbą")
                 if not 1 <= n <= 50 or not isinstance(k.get("kroki"), list) or not k["kroki"]:
                     raise BladPlanu("„powtorz” wymaga liczby 1-50 i niepustej listy „kroki”")
-                g = nast()
                 wiersz("Seria łączona", f"{n} x", "ćwiczenia poniżej w rundach")
                 szac_przed = szac[0]
                 dzieci = lista(k["kroki"], glebokosc + 1)
                 szac[0] = szac_przed + (szac[0] - szac_przed) * n
-                wynik.append(grupa(g, n, dzieci))
+                wynik.append(grupa(n, dzieci))
             elif "cwiczenie" in k:
-                r = cwiczenie(k, glebokosc)
-                wynik.extend(r if isinstance(r, list) else [r])
+                wynik.extend(cwiczenie(k, glebokosc))
             else:
                 typ = TYP_KROKU.get(_norm(k.get("typ", "")))
                 if typ not in ("warmup", "cooldown", "recovery"):
@@ -504,12 +606,52 @@ def _zbuduj_silowy(t: dict, nazwa: str, strefy: dict):
                 else:
                     raise BladPlanu("krok „typ” w treningu siłowym wymaga „czas” albo „przycisk”: true")
                 wiersz(ETYKIETA[typ], dl, "bez celu")
-                wynik.append(_krok(nast(), typ, end, val, TGT_NONE, None, None))
-        return wynik
+                wynik.append(_krok(None, typ, end, val, TGT_NONE, None, None))
+        return _bez_podwojnych_przerw(wynik)
+
+    def _pierwszy(el):
+        while el.get("type") == "RepeatGroupDTO" and el["workoutSteps"]:
+            el = el["workoutSteps"][0]
+        return el
+
+    def _bez_podwojnych_przerw(elementy):
+        """Przerwa po ostatniej serii ćwiczenia znika, jeśli dalej i tak jest krok przygotowania."""
+        out = []
+        for i, el in enumerate(elementy):
+            nast = elementy[i + 1] if i + 1 < len(elementy) else None
+            if nast is not None and _pierwszy(nast).get("_przygotowanie"):
+                if el.get("_przerwa_cw") is not None:
+                    _dopisz(el["_przerwa_cw"])
+                    continue
+                if el.get("type") == "RepeatGroupDTO" and el["workoutSteps"] \
+                        and el["workoutSteps"][-1].get("_przerwa_cw") is not None:
+                    el["skipLastRestStep"] = True
+                    _dopisz(el["workoutSteps"][-1]["_przerwa_cw"])
+            out.append(el)
+        return out
+
+    def _dopisz(idx):
+        if "bez przerwy po ostatniej serii" not in wiersze[idx][3]:
+            wiersze[idx][3] = ", ".join(x for x in (wiersze[idx][3], "bez przerwy po ostatniej serii") if x)
 
     elementy = lista(t.get("kroki") or [], 0)
     if not elementy:
         raise BladPlanu("trening nie ma żadnych kroków")
+
+    licznik = [0]
+
+    def numeruj(kroki):            # stepOrder rośnie w głąb grup (grupa, potem jej dzieci)
+        for st in kroki:
+            licznik[0] += 1
+            st["stepOrder"] = licznik[0]
+            st.pop("_przygotowanie", None)
+            st.pop("_przerwa_cw", None)
+            if st.get("type") == "RepeatGroupDTO":
+                numeruj(st["workoutSteps"])
+    numeruj(elementy)
+    if licznik[0] > MAX_WEZLOW_SILOWY:
+        raise BladPlanu(f"trening ma za dużo kroków ({licznik[0]}, limit {MAX_WEZLOW_SILOWY}) - rozbij go na dwa "
+                        f"albo użyj tych samych wartości w seriach")
     w = {
         "workoutName": nazwa,
         "description": str(t.get("opis") or ""),
@@ -517,7 +659,7 @@ def _zbuduj_silowy(t: dict, nazwa: str, strefy: dict):
         "estimatedDurationInSecs": int(szac[0]),
         "workoutSegments": [{"segmentOrder": 1, "sportType": SPORTY["silowy"], "workoutSteps": elementy}],
     }
-    return w, wiersze
+    return w, [tuple(r) for r in wiersze]
 
 
 # ----------------------------------------------------------------- cały plan
@@ -661,6 +803,8 @@ def profil(w: dict, strefy_sportu: dict | None, moc_sportu: dict | None = None, 
         elif warunek == "distance":
             sr = (v1 + v2) / 2 if tgt == "pace.zone" and v1 and v2 else domysl
             sekundy = k["endConditionValue"] / sr
+        elif neutralny and k["stepType"]["stepTypeKey"] == "rest":
+            sekundy = float(PRZYGOTOWANIE_PRZYCISK_S)        # przygotowanie/przerwa do przycisku w sile
         else:
             sekundy = 300.0                                  # krok kończony przyciskiem: umowna długość na wykresie
         poziom = 0 if (neutralny and tgt == "no.target") else bazowy.get(k["stepType"]["stepTypeId"], 2)
@@ -750,10 +894,13 @@ ZASADY
 TRENING SIŁOWY ("sport": "silowy") - kroki to ćwiczenia, a nie czas/dystans:
   {"cwiczenie": "Barbell Back Squat", "serie": 4, "powtorzenia": 8, "ciezar": "60kg", "przerwa": "2:00"}
   - zamiast "powtorzenia" można podać "czas" (np. plank: {"cwiczenie": "Plank", "serie": 3, "czas": "0:45", "przerwa": "1:00"}),
-  - "ciezar" jest opcjonalny (pomiń przy ćwiczeniach z masą ciała), "przerwa" to odpoczynek po każdej serii,
+  - "ciezar" jest opcjonalny (pomiń przy ćwiczeniach z masą ciała), "przerwa" to odpoczynek po każdej serii: czas ("1:30") albo "przycisk" (przerwa trwa do naciśnięcia przycisku okrążenia),
+  - "przygotowanie": krok przed każdą serią - "przycisk" (czeka na przycisk okrążenia), czas (np. "0:15") albo "brak". Domyślnie ćwiczenia na "czas" mają "przycisk" (odliczanie deski/carry nie startuje samo po przerwie - jest czas, żeby się ustawić i wziąć hantle), a ćwiczenia na "powtorzenia" - "brak". Przerwa po ostatniej serii znika sama, jeśli następne ćwiczenie zaczyna się od przygotowania,
+  - różne wartości w kolejnych seriach: listy, np. {"cwiczenie": "Dumbbell Row", "powtorzenia": [10, 10, 12, 12], "ciezar": ["17.5kg", "17.5kg", "15kg", "15kg"], "przerwa": "1:30"} - długość listy = liczba serii (pole "serie" można pominąć); serie są wtedy rozpisane na zegarku osobno,
   - serie łączone / obwód: {"powtorz": 3, "kroki": [ćwiczenie, ćwiczenie, ...]} - kolejne ćwiczenia w rundach,
-  - rozgrzewka i schłodzenie: {"typ": "rozgrzewka", "czas": "8:00"}.
-  - Nazwy ćwiczeń podawaj po angielsku dokładnie tak, jak w katalogu Garmin Connect (np. Barbell Back Squat, Romanian Deadlift, Barbell Bench Press, Pull-up, Lat Pull-down, Dumbbell Row, Plank, Goblet Squat). Program zna też popularne polskie nazwy (przysiad, martwy ciąg, podciąganie). Jeśli nie jesteś pewien nazwy, wpisz ją i dodaj pole "kategoria" (np. SQUAT, DEADLIFT, BENCH_PRESS, ROW, PULL_UP, SHOULDER_PRESS, CURL, PLANK, LUNGE, CORE), a program użyje samej kategorii.
+  - rozgrzewka i schłodzenie: {"typ": "rozgrzewka", "czas": "8:00"}; osobny krok do przycisku: {"typ": "przerwa", "przycisk": true}.
+  - Nazwy ćwiczeń podawaj po angielsku dokładnie tak, jak w katalogu Garmin Connect (np. Barbell Back Squat, Romanian Deadlift, Barbell Bench Press, Pull-up, Lat Pull-down, Dumbbell Row, Plank, Goblet Squat, Chest Supported Dumbbell Row, Triceps Press-down, Farmer's Carry). Program dopasowuje nazwy tylko dokładnie (wielkość liter, spacje, myślniki i apostrofy nie mają znaczenia) albo przez swój słownik aliasów (popularne nazwy polskie i angielskie, np. przysiad, martwy ciąg, Pallof Press, Incline Dumbbell Row) - nigdy po podobieństwie. Gdy ćwiczenia nie ma w katalogu, sprawdz_plan zwróci błąd z podpowiedziami; wtedy wybierz nazwę z podpowiedzi tylko, jeśli to naprawdę to samo ćwiczenie, a w przeciwnym razie dodaj pole "kategoria" (np. SQUAT, DEADLIFT, BENCH_PRESS, ROW, PULL_UP, SHOULDER_PRESS, CURL, TRICEPS_EXTENSION, PLANK, CORE, LUNGE, CARRY, HIP_STABILITY, STRETCH), a program użyje samej kategorii.
+  - Dwa ćwiczenia z samą kategorią (ta sama kategoria, bez nazwy z katalogu) i różnym ciężarem albo liczbą powtórzeń to błąd: zegarek uważa je za jedno ćwiczenie i podpowiada zły ciężar. Użyj nazwy z katalogu albo innej kategorii.
 - Nazwa każdego treningu musi być unikalna - dopisz do niej datę (np. "04.10 Long 90 min").
 - Dzień wolny: {"data": "RRRR-MM-DD", "wolne": true}.
 - Jeśli rozpiska podaje zakres czasu (np. 35-40 min), wybierz górną granicę i dopisz zakres w "opis".

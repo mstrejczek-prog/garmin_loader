@@ -15,7 +15,7 @@ Wcześniejszy projekt FIT_ANALYZER (analiza FIT + czat) jest przenoszony tutaj i
 | `garmin_io.py` | Logowanie (hasło/MFA/token) i idempotentna wysyłka planów + kalendarz |
 | `plan.py` | Format planu (JSON po polsku) → JSON treningu Garmin, podgląd, prompt dla AI |
 | `ustawienia.py` | Strefy tętna (S1–S5), mocy (P1–P5), FTP |
-| `cwiczenia.py` | Katalog ćwiczeń siłowych Garmin |
+| `cwiczenia.py` | Katalog ćwiczeń siłowych Garmin: aliasy (`ALIASY`) → dokładna nazwa po normalizacji → nazwa techniczna → sama kategoria; bez dopasowania częściowego (podobne nazwy tylko jako podpowiedź) |
 | `zepp.py` | Zepp Life (nieoficjalne API): logowanie kontem Xiaomi, odświeżanie app_token z login_token, rekordy wagi |
 | `waga.py` | Łącznik wagi: `POST /waga/<tryb>` (wołane z `.github/workflows/waga.yml`), filtry, deduplikacja, Garmin + arkusz „Pomiary/Waga”, stan i backup zaszyfrowane na Dysku, narzędzie MCP `waga` |
 | `static/` | Frontend (bez zewnętrznych skryptów, CSP `self`) |
@@ -32,7 +32,7 @@ Cały dostęp do Garmina idzie **jedną nieoficjalną biblioteką `garminconnect
 podpisane linki `/fit/<token>`, 1 h), `polacz_dysk_google` (link → `/google/polacz/<token>` → Google →
 `/google/powrot` pokazuje zaszyfrowany `GOOGLE_TOKEN` do wpisania w Render), `stan_dysku` (duplikaty, braki
 vs Garmin, `uzupelnij`), `wellness` (do 92 dni, `pola`), `gotowosc`, `strumienie`, `sklad_ciala`,
-`historia_metryk`, `sprzet`, `rekordy`, `prognozy`, `waga` (łącznik wagi, w `waga.py`), `surowe_dane` (diagnostyka, lista źródeł w `ZRODLA_SUROWE`). Zasada: plan najpierw `sprawdz_plan` → podgląd →
+`historia_metryk`, `sprzet`, `rekordy`, `prognozy`, `stare_treningi`, `usun_treningi` (sprzątanie biblioteki, po potwierdzeniu), `waga` (łącznik wagi, w `waga.py`), `surowe_dane` (diagnostyka, lista źródeł w `ZRODLA_SUROWE`). Zasada: plan najpierw `sprawdz_plan` → podgląd →
 akceptacja użytkownika → `wyslij_plan`. Błędy narzędzi zwracamy jako `isError` z polskim komunikatem.
 Nowe narzędzie = wpis w słowniku `NARZEDZIA` w `mcp_serwer.py` + test w `tests/test_mcp.py`.
 
@@ -65,6 +65,20 @@ Nowe narzędzie = wpis w słowniku `NARZEDZIA` w `mcp_serwer.py` + test w `tests
   aktywności, nie w liście); prędkość progu mleczanowego w (m/s)/10; `get_weekly_training_status` zwraca wpisy
   dzienne; `get_training_readiness_range` ma kilka wpisów na dzień (brany `AFTER_WAKEUP_RESET`); VO2max „generic”
   bywa kopią rowerowego (sport CYCLING) - pomijany dla biegu.
+
+## Trening siłowy (specyfikacja 2026-12-11)
+
+- Zegarek rozpoznaje ćwiczenie po parze (`category`, `exerciseName`). Dwa kroki z tą samą kategorią i pustą nazwą
+  i różnym ciężarem/powtórzeniami = błąd w `sprawdz_plan` (hipoteza z 01.12/04.12, do potwierdzenia testem na zegarku).
+- Ćwiczenie na czas: domyślnie krok przygotowania (rest + lap.button) przed każdą serią; `przerwa`/`przygotowanie`
+  przyjmują czas, „przycisk” albo „brak”; `skipLastRestStep`, gdy dalej jest przygotowanie. Ciężar kroku na czas
+  także w `description`. Listy w `powtorzenia`/`ciezar`/`czas` rozwijają serie na pojedyncze kroki.
+- `wyslij_plan` po wysyłce czyta trening z Connect i porównuje krok po kroku (`odczyt_kontrolny`).
+- `weightValue` wysyłamy w gramach (12500 = 12,5 kg; zegarek pokazuje poprawnie, sprawdzone na 04.12). Biblioteka
+  `garminconnect` od 0.3.2x buduje kilogramy - test zgodności z nią pomija `weightValue`. Stare treningi (24.11)
+  mają kilogramy - `garmin_dane._kg` rozróżnia po wielkości.
+- `serie`/`plan_vs_wykonanie`: serie < 5 s = `podejrzana` (podwójne kliknięcie), poza tonażem; `uwaga_trening`, gdy
+  aktywność zrobiono z treningu spoza kalendarza tego dnia.
 
 ## Znane ryzyka
 

@@ -271,7 +271,8 @@ class TestMcpPlanVsWykonanie(BazaMcp):
     def test_serie(self):
         _, tekst = self.narzedzie("serie", activity_id=25162650914)
         d = json.loads(tekst)
-        self.assertEqual(d["podsumowanie"], {"serie_aktywne": 3, "powtorzenia": 18, "tonaz_kg": 900.0})
+        self.assertEqual(d["podsumowanie"], {"serie_aktywne": 3, "powtorzenia": 18, "tonaz_kg": 900.0,
+                                           "serie_podejrzane": 0})
         lat = [c for c in d["cwiczenia"] if c["cwiczenie"].endswith("LAT_PULLDOWN")][0]
         self.assertEqual((lat["serie"], lat["ciezar_max_kg"], lat["tonaz_kg"]), (2, 50.0, 900.0))
         self.assertEqual(d["serie"][1]["typ"], "przerwa")
