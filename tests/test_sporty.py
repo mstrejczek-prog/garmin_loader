@@ -59,7 +59,7 @@ class TestSilowy(unittest.TestCase):
         self.assertEqual(cw["endCondition"]["conditionTypeKey"], "reps")
         self.assertEqual(cw["endConditionValue"], 6.0)
         self.assertEqual((cw["category"], cw["exerciseName"]), ("SQUAT", "BARBELL_BACK_SQUAT"))
-        self.assertEqual(cw["weightValue"], 70000.0)
+        self.assertEqual(cw["weightValue"], 70.0)
         self.assertEqual(cw["weightUnit"]["unitKey"], "kilogram")
         self.assertEqual(odp["stepType"]["stepTypeKey"], "rest")
         self.assertEqual(odp["endConditionValue"], 120.0)
@@ -72,9 +72,8 @@ class TestSilowy(unittest.TestCase):
             self.skipTest("biblioteka nie buduje kroków bez pydantic")
 
         def czysc(d):
-            if isinstance(d, dict):     # weightValue: my wysyłamy gramy (zweryfikowane na żywym API 2026-11-23),
-                return {k: czysc(v) for k, v in d.items()           # biblioteka od 0.3.2x - kilogramy
-                        if v is not None and k != "weightValue"}
+            if isinstance(d, dict):
+                return {k: czysc(v) for k, v in d.items() if v is not None}
             if isinstance(d, list):
                 return [czysc(v) for v in d]
             return d

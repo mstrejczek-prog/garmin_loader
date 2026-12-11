@@ -121,7 +121,7 @@ class TestPrzygotowanie(unittest.TestCase):
         self.assertEqual(przyg["endCondition"]["conditionTypeKey"], "lap.button")
         self.assertIn("Farmer's Carry", przyg["description"])
         self.assertEqual((cw["endCondition"]["conditionTypeKey"], cw["endConditionValue"]), ("time", 40.0))
-        self.assertEqual(cw["weightValue"], 24000.0)
+        self.assertEqual(cw["weightValue"], 24.0)
         self.assertEqual(cw["description"], "24 kg")             # ciężar także w opisie kroku na czas
         self.assertEqual(odp["endConditionValue"], 60.0)
         tekst = plan.pokaz([x])
@@ -179,7 +179,7 @@ class TestListySerii(unittest.TestCase):
         self.assertEqual([s["type"] for s in k], ["ExecutableStepDTO"] * 6)
         cw = [s for s in k if s["stepType"]["stepTypeKey"] == "interval"]
         self.assertEqual([s["endConditionValue"] for s in cw], [10.0, 10.0, 12.0])
-        self.assertEqual([s["weightValue"] for s in cw], [17500.0, 17500.0, 15000.0])
+        self.assertEqual([s["weightValue"] for s in cw], [17.5, 17.5, 15.0])
         self.assertEqual(x["wiersze"][0][2], "3 x 10/10/12")
         self.assertIn("17.5/17.5/15 kg", x["wiersze"][0][3])
         self.assertEqual([s["stepOrder"] for s in k], list(range(1, 7)))
@@ -251,7 +251,7 @@ class TestOdczytKontrolny(unittest.TestCase):
     def test_roznice(self):
         def psuj(z):
             cw = z["workoutSegments"][0]["workoutSteps"][0]["workoutSteps"][0]
-            cw["weightValue"] = 7500.0
+            cw["weightValue"] = 7.5
             cw["exerciseName"] = ""
         kontrola = self.wyslij(AtrapaZOdczytem(psuj=psuj))
         self.assertFalse(kontrola[0]["zgodny"])
