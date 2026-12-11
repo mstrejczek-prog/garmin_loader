@@ -541,7 +541,7 @@ def _zbuduj_silowy(t: dict, nazwa: str, strefy: dict):
             st["category"] = c["category"]
             st["exerciseName"] = c["exercise"]
             if kg:
-                st["weightValue"] = kg * 1000.0
+                st["weightValue"] = float(kg)        # w kg (gramy dawały na zegarku tysiące kg, 2026-12-11)
                 st["weightUnit"] = dict(WAGA_KG)
                 if end is END_TIME:            # zegarek może nie zapisać ciężaru serii na czas - ciężar w opisie
                     st["description"] = f"{kg:g} kg"

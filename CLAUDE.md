@@ -60,7 +60,7 @@ Nowe narzędzie = wpis w słowniku `NARZEDZIA` w `mcp_serwer.py` + test w `tests
   nie zapisywać go w repo). Lista narzędzi `mcp__Garmin__*` w sesji odświeża się dopiero po ponownym połączeniu.
 - Zweryfikowane endpointy (2026-11-23, żywe API): `/activity-service/activity/{id}/exerciseSets` (ciężar w gramach,
   `startTime` w UTC, `wktStepIndex` w numeracji FIT - krok powtórzenia po dzieciach), `/workout-service/workout/{id}`
-  (`weightValue` w gramach), `/download-service/files/activity/{id}` (zip z `<id>_ACTIVITY.fit`).
+  (`weightValue` w kg, patrz niżej), `/download-service/files/activity/{id}` (zip z `<id>_ACTIVITY.fit`).
   P2: pogoda `/weather` w °F i mph; RPE `directWorkoutRpe` 10–100, `directWorkoutFeel` 0–100 (tylko w szczegółach
   aktywności, nie w liście); prędkość progu mleczanowego w (m/s)/10; `get_weekly_training_status` zwraca wpisy
   dzienne; `get_training_readiness_range` ma kilka wpisów na dzień (brany `AFTER_WAKEUP_RESET`); VO2max „generic”
@@ -74,9 +74,10 @@ Nowe narzędzie = wpis w słowniku `NARZEDZIA` w `mcp_serwer.py` + test w `tests
   przyjmują czas, „przycisk” albo „brak”; `skipLastRestStep`, gdy dalej jest przygotowanie. Ciężar kroku na czas
   także w `description`. Listy w `powtorzenia`/`ciezar`/`czas` rozwijają serie na pojedyncze kroki.
 - `wyslij_plan` po wysyłce czyta trening z Connect i porównuje krok po kroku (`odczyt_kontrolny`).
-- `weightValue` wysyłamy w gramach (12500 = 12,5 kg; zegarek pokazuje poprawnie, sprawdzone na 04.12). Biblioteka
-  `garminconnect` od 0.3.2x buduje kilogramy - test zgodności z nią pomija `weightValue`. Stare treningi (24.11)
-  mają kilogramy - `garmin_dane._kg` rozróżnia po wielkości.
+- `weightValue` w treningu wysyłamy w **kilogramach** (`weightUnit` kilogram, `factor` 1000 to tylko metadane).
+  Gramy (12500) dawały w Garmin Connect i na zegarku tysiące kg i brak podpowiedzi ciężaru (sprawdzone na zegarku
+  2026-12-11). Tak samo buduje biblioteka `garminconnect` 0.3.2x. Treningi wysłane 25.11-11.12 mają gramy -
+  `garmin_dane._kg` rozróżnia po wielkości (> 400 = gramy). Ciężar w seriach aktywności (`exerciseSets`) jest w gramach.
 - `serie`/`plan_vs_wykonanie`: serie < 5 s = `podejrzana` (podwójne kliknięcie), poza tonażem; `uwaga_trening`, gdy
   aktywność zrobiono z treningu spoza kalendarza tego dnia.
 
