@@ -72,8 +72,9 @@ class TestSilowy(unittest.TestCase):
             self.skipTest("biblioteka nie buduje kroków bez pydantic")
 
         def czysc(d):
-            if isinstance(d, dict):
-                return {k: czysc(v) for k, v in d.items() if v is not None}
+            if isinstance(d, dict):     # weightValue: my wysyłamy gramy (zweryfikowane na żywym API 2026-11-23),
+                return {k: czysc(v) for k, v in d.items()           # biblioteka od 0.3.2x - kilogramy
+                        if v is not None and k != "weightValue"}
             if isinstance(d, list):
                 return [czysc(v) for v in d]
             return d
@@ -88,9 +89,15 @@ class TestSilowy(unittest.TestCase):
 
     def test_cwiczenie_na_czas(self):
         x = silowy([{"cwiczenie": "Plank", "serie": 3, "czas": "0:45", "przerwa": "1:00"}])
-        cw = x["w"]["workoutSegments"][0]["workoutSteps"][0]["workoutSteps"][0]
+        g = x["w"]["workoutSegments"][0]["workoutSteps"][0]
+        przyg, cw, odp = g["workoutSteps"]
+        self.assertEqual(g["numberOfIterations"], 3)
+        self.assertEqual((przyg["stepType"]["stepTypeKey"], przyg["endCondition"]["conditionTypeKey"]),
+                         ("rest", "lap.button"))
         self.assertEqual(cw["endCondition"]["conditionTypeKey"], "time")
         self.assertEqual(cw["endConditionValue"], 45.0)
+        self.assertEqual(odp["endConditionValue"], 60.0)
+        self.assertIn("przygotowanie", [w[1].strip(" ↳") for w in x["wiersze"]])
 
     def test_seria_laczona_i_unikalne_stepOrder(self):
         x = silowy([
